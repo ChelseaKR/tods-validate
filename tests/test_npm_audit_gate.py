@@ -14,6 +14,13 @@ moved off extract-zip on 2026-09-08 and the waiver was retired on 2026-11-17.
 The fixture keeps its shape. What the committed registry holds today is
 checked separately, against the real file, further down.
 
+Today it holds nothing. WVR-003 accepted GHSA-fc5q-39xc-vjpf in picomatch,
+in the VS Code extension's tree, from 2026-11-17 until it expired on
+2026-12-17. npm audit had stopped reporting that advisory there, so the entry
+matched nothing and was retired on 2026-12-19. The tests of the real file now
+hold it to accepting no advisory at all, and one puts the retired entry back
+as it was to show it is still refused.
+
 The second half of the module pins *what the gate looks at*, which is a
 separate question from what it accepts. `npm audit` reads the lockfile in its
 working directory, so a gate that ran it once at the repository root reported
@@ -46,9 +53,32 @@ WAIVERS = ROOT / "waivers.yml"
 WAIVED_ADVISORY = "GHSA-jmr9-qjv8-65gv"
 WAIVED_PACKAGE = "extract-zip"
 
-# What waivers.yml accepts today: one advisory, in the VS Code extension's tree.
-COMMITTED_ADVISORY = "GHSA-fc5q-39xc-vjpf"
-COMMITTED_PACKAGE = "picomatch"
+# What waivers.yml accepted until 2026-12-17: one advisory, in the VS Code
+# extension's tree. It accepts nothing today, and these name the finding the
+# tests below hold it to refusing.
+RETIRED_ADVISORY = "GHSA-fc5q-39xc-vjpf"
+RETIRED_PACKAGE = "picomatch"
+
+# WVR-003 as it was committed, expiry included, for the test that puts it back.
+_RETIRED_WAIVER_ENTRY = f"""
+  - id: WVR-003
+    control: SEC-11
+    repo: tods-validate
+    kind: npm-audit
+    tree: editor/vscode
+    advisory: {RETIRED_ADVISORY}
+    package: {RETIRED_PACKAGE}
+    version: 4.0.7
+    severity: high
+    dependency_path: >-
+      @vscode/vsce@4.0.0 -> tinyglobby@0.2.17 -> picomatch@4.0.7
+    reason: >-
+      The entry retired on 2026-12-19, kept here as a fixture.
+    owner: chelseakr
+    granted: 2026-11-17
+    expires: 2026-12-17
+    link: https://github.com/advisories/{RETIRED_ADVISORY}
+"""
 
 # A root-scoped waiver for the tests of the mechanism. Granted yesterday and
 # expiring in a month, whenever the tests run, so the only thing that can
@@ -174,11 +204,12 @@ def test_a_waiver_accepts_the_advisory_it_names(tmp_path: Path) -> None:
     assert _run(tmp_path, report) == 0
 
 
-def test_the_committed_waiver_accepts_the_advisory_it_names_where_it_names_it() -> None:
-    """The real registry, against the advisory it was written for.
+def test_the_committed_registry_accepts_no_advisory_in_either_project() -> None:
+    """The real registry, against the advisory its last entry was written for.
 
-    It accepts that advisory in the extension's tree and nowhere else: the
-    same finding at the repository root is still an unreviewed one.
+    WVR-003 is retired, so that advisory is an unreviewed finding again in the
+    extension's tree, where it used to be accepted, and at the repository root,
+    where it never was.
     """
 
     gate = _gate()
@@ -189,15 +220,45 @@ def test_the_committed_waiver_accepts_the_advisory_it_names_where_it_names_it() 
         gate.npm_projects(ROOT),
     )
     assert problems == []
-    report = _report(_advisory(COMMITTED_ADVISORY, COMMITTED_PACKAGE))
+    report = _report(_advisory(RETIRED_ADVISORY, RETIRED_PACKAGE))
 
-    in_extension = gate.adjudicate(report, waivers, EXTENSION_PROJECT)
-    assert in_extension[0] == []
-    assert in_extension[1], "the committed waiver accepts the advisory in the tree it names"
+    for project in (EXTENSION_PROJECT, ROOT_PROJECT):
+        failures, accepted, matched = gate.adjudicate(report, waivers, project)
+        assert accepted == [], f"nothing is waived in {project}"
+        assert matched == set()
+        assert any("no waiver" in failure for failure in failures)
 
-    at_root = gate.adjudicate(report, waivers, ROOT_PROJECT)
-    assert at_root[1] == []
-    assert any("no waiver" in failure for failure in at_root[0])
+
+def test_the_retired_waiver_put_back_as_it_was_is_refused(tmp_path: Path) -> None:
+    """The negative control for the retirement.
+
+    Restoring the entry with the expiry it had is not a way to accept the
+    advisory again: the entry is reported as a problem, it is not usable, and
+    the gate fails on the finding it used to cover, in the tree it named.
+    """
+
+    committed = WAIVERS.read_text(encoding="utf-8")
+    assert committed.rstrip().endswith("waivers: []")
+    restored_text = committed.rstrip()[: -len(" []")] + _RETIRED_WAIVER_ENTRY
+    restored = tmp_path / "waivers.yml"
+    restored.write_text(restored_text, encoding="utf-8")
+
+    gate = _gate()
+    waivers, problems = gate.npm_audit_waivers(
+        restored_text, "tods-validate", date.today(), gate.npm_projects(ROOT)
+    )
+    assert waivers == {}
+    assert len(problems) == 1
+    assert problems[0].startswith("WVR-003: expired on 2026-12-17")
+
+    failures, accepted, _ = gate.adjudicate(
+        _report(_advisory(RETIRED_ADVISORY, RETIRED_PACKAGE)), waivers, EXTENSION_PROJECT
+    )
+    assert accepted == []
+    assert any("no waiver" in failure for failure in failures)
+
+    # And through the entry point: the expired entry alone fails a clean audit.
+    assert _run(tmp_path, _clean_report(), waivers=restored) == 1
 
 
 def test_a_different_high_advisory_still_fails(
@@ -269,19 +330,18 @@ def test_a_report_shape_the_gate_cannot_read_fails_closed(tmp_path: Path) -> Non
 
 def test_the_committed_registry_is_well_formed() -> None:
     gate = _gate()
-    waivers, problems = gate.npm_audit_waivers(
-        WAIVERS.read_text(encoding="utf-8"), "tods-validate", date.today()
-    )
+    text = WAIVERS.read_text(encoding="utf-8")
+    waivers, problems = gate.npm_audit_waivers(text, "tods-validate", date.today())
     assert problems == []
-    # Keyed by (npm project, advisory): the same advisory in two dependency
-    # trees is two decisions, and one waiver must not answer for both.
-    assert set(waivers) == {(EXTENSION_PROJECT, COMMITTED_ADVISORY.upper())}
-    waiver = waivers[(EXTENSION_PROJECT, COMMITTED_ADVISORY.upper())]
-    assert waiver["package"] == COMMITTED_PACKAGE
-    assert waiver["severity"] == "high"
-    # The record has to carry the facts the acceptance rests on, not just an id.
-    for claim in ("4.0.7", "@vscode/vsce", "2026-11-17"):
-        assert claim in waiver["reason"] + waiver["version"] + waiver["dependency_path"]
+    # Empty since WVR-003 was retired on 2026-12-19. Held to exactly that, so
+    # a waiver cannot be added to the file without this test being edited to
+    # name it, the way it named WVR-003: keyed by (npm project, advisory),
+    # because the same advisory in two dependency trees is two decisions.
+    assert waivers == {}
+    # Empty because nothing is waived, not because the reader found nothing
+    # it understood: the file holds no entry of any kind.
+    assert gate.parse_waivers(text) == []
+    assert "\nwaivers: []\n" in text
 
 
 # ---------------------------------------------------------------------------

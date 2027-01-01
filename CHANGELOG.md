@@ -189,6 +189,17 @@ Fixed:
   playground's footer links to the catalog; those two links are the only new
   visible text. The CLI, Action, hook, Docker image, LSP and editor extension
   are unchanged.
+- `make verify` had stopped passing on `main` again with no commit to blame,
+  for three dependency findings, none in shipped code. pip-audit reported 30
+  advisories against filelock 4.2.4, which arrives under virtualenv; the lock
+  moves to 4.7.0. npm audit reported GHSA-37g9-w4hg-h9qr (high) against ws
+  8.22.0, which arrives under puppeteer-core in the accessibility toolchain;
+  the lock moves to 8.23.4. Waiver WVR-003 (picomatch, GHSA-fc5q-39xc-vjpf,
+  `editor/vscode`) expired on 2026-12-17. npm audit no longer reports that
+  advisory there, so the waiver matched nothing and is retired, not renewed.
+  `waivers.yml` is now empty. The tests of the committed registry hold it to
+  accepting nothing, and one puts WVR-003 back as it was to show the gate
+  still refuses it.
 - `make verify` had stopped passing on `main` with no commit to blame: two
   dependency findings, neither in shipped code. Waiver WVR-001 (extract-zip, GHSA-jmr9-qjv8-65gv)
   expired on 2026-11-15. It had matched nothing since the root tree moved off
